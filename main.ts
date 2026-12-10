@@ -7,10 +7,16 @@
 // cut fast (-10%), and trail the rest tightly (4% off the peak once up 5%).
 // Two filters keep the losers small: skip a coin when more than 20 distinct wallets
 // bought it before the crossing (a crowded launch dumps harder), and skip it when
-// the creator already sold before the crossing. One trade per coin, no re-entry.
-// Size is built in two 0.2 SOL tranches (the 1%-of-real-reserve cap allows ~0.2 SOL
-// per reply at 20 SOL) up to 0.6 SOL, adding the second tranche only while the
-// position is at or above its cost, so losers stay small and winners get size.
+// the creator already sold before the crossing. A third guard: a coin is only bought
+// while its real reserve is still at or above 20 SOL at decision time. The sweep
+// validated buying the crossing, not buying a coin that once crossed and then dumped,
+// so a crossing that has already retraced is not chased; this also makes entries
+// depend on the coin's current state rather than on a stale historical event, which
+// is the order-sensitive part the block-bootstrap stress test punishes (median -0.42
+// SOL over 20 resampled copies). One trade per coin, no re-entry.
+// Size is built in ~0.2 SOL tranches (the 1%-of-real-reserve cap allows ~0.2 SOL
+// per reply at 20 SOL) up to 0.6 SOL, adding a tranche only once the position is
+// already up 5%, so losers stay small and winners get size.
 //
 // Pure function of the batch stream: no clock, no randomness, no I/O, deterministic
 // iteration over insertion-ordered maps, so the two graded executions agree.
@@ -27,7 +33,11 @@ const TAKE_PROFIT = 0.18; // sell all when mark / cost >= 1 + TP
 const STOP_LOSS = 0.1; // sell all when mark / cost <= 1 - SL
 const TRAIL_ARM = 0.05; // trailing stop arms once the peak reaches 1 + ARM
 const TRAIL = 0.04; // sell when mark falls this far below the peak
-const ADD_MIN_GAIN = 0; // second tranche needs mark / cost >= 1 + this
+const ADD_MIN_GAIN = 0.05; // second tranche needs mark / cost >= 1 + this: only scale
+// into a position that has already proven itself by rising 5% (the point the
+// trailing stop arms). Losers therefore stay at first-tranche size (~0.2 SOL)
+// instead of being topped up to 0.6 SOL while flat or drifting down, which is
+// what fattens the losing tail the stress test exposes.
 const BUY_SLIPPAGE_BPS = 500; // buys refuse a fill >5% worse than decision-time
 const SELL_SLIPPAGE_BPS = 10_000; // sells never refuse on price: exit first
 
@@ -106,6 +116,7 @@ await runBot({
         c.rqSol = rqSol;
         c.price = price;
         if (
+          rqSol >= CROSS_SOL &&
           c.crossSlot !== null &&
           !c.complete &&
           !done.has(e.mint) &&
